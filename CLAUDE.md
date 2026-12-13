@@ -4,7 +4,7 @@ Auto-generated from all feature plans. Last updated: 2026-03-12
 
 ## Active Technologies
 
-- Go 1.27 + Standard library (regexp, os, strings, flag, net/http) (001-initial-release, 002-asciidoc-support)
+- Go 1.26 + Standard library (regexp, os, strings, flag, net/http) (001-initial-release, 002-asciidoc-support)
 
 ## Project Structure
 
@@ -30,7 +30,7 @@ Auto-generated from all feature plans. Last updated: 2026-03-12
 
 ## Code Style
 
-- Go 1.27: Follow standard conventions.
+- Go 1.26: Follow standard conventions.
 - All dependencies must be listed in `go.mod`.
 - Prefer standard library over external dependencies.
 
