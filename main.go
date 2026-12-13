@@ -6,16 +6,22 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/google/go-github/v68/github"
 	"golang.org/x/oauth2"
 )
 
-const githubURLPrefix = "https://github.com/"
+const (
+	githubURLPrefix = "https://github.com/"
+	// httpTimeout limits each GitHub API request, so a stalled request cannot hang the run.
+	httpTimeout = 30 * time.Second
+)
 
 var version = "dev"
 
@@ -30,7 +36,7 @@ func main() {
 		return
 	}
 
-	if flag.NArg() < 1 {
+	if flag.NArg() != 1 {
 		fmt.Fprintln(os.Stderr, "Usage: markdown-github-stars-updater [flags] <path_to_file>")
 		flag.PrintDefaults()
 		os.Exit(1)
@@ -82,18 +88,10 @@ func main() {
 	}
 
 	// 2. Fetch Stars
-	stars := make(map[string]int)
-	ctx := context.Background()
-	for _, repoURL := range repos {
-		if _, exists := stars[repoURL]; exists {
-			continue
-		}
-		count, fetchErr := getStarsCount(ctx, client, repoURL)
-		if fetchErr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: Could not fetch stars for %s: %v\n", repoURL, fetchErr)
-			continue
-		}
-		stars[repoURL] = count
+	stars, err := fetchStars(context.Background(), client, repos)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Error fetching star counts:", err)
+		os.Exit(1)
 	}
 
 	// 3. Update Content
@@ -122,6 +120,48 @@ func main() {
 	}
 
 	fmt.Println("File updated successfully.")
+}
+
+// fetchStars returns the star count for each repository URL.
+// A failure for a single repository is a warning. It returns an error on authentication
+// or rate-limit failures, and when no star count could be fetched at all.
+func fetchStars(ctx context.Context, client *github.Client, repos []string) (map[string]int, error) {
+	stars := make(map[string]int)
+	for _, repoURL := range repos {
+		if _, exists := stars[repoURL]; exists {
+			continue
+		}
+		count, err := getStarsCount(ctx, client, repoURL)
+		if err != nil {
+			if isFatalFetchError(err) {
+				return nil, fmt.Errorf("fetching stars for %s: %w", repoURL, err)
+			}
+			fmt.Fprintf(os.Stderr, "Warning: Could not fetch stars for %s: %v\n", repoURL, err)
+			continue
+		}
+		stars[repoURL] = count
+	}
+	if len(repos) > 0 && len(stars) == 0 {
+		return nil, errors.New("could not fetch stars for any repository")
+	}
+	return stars, nil
+}
+
+// isFatalFetchError reports whether an error affects all requests (bad token or rate limit),
+// so there is no point in fetching the remaining repositories.
+func isFatalFetchError(err error) bool {
+	var rateLimitErr *github.RateLimitError
+	var abuseErr *github.AbuseRateLimitError
+	if errors.As(err, &rateLimitErr) || errors.As(err, &abuseErr) {
+		return true
+	}
+	// go-github returns 429 (secondary rate limit) as a plain ErrorResponse.
+	var errResp *github.ErrorResponse
+	if errors.As(err, &errResp) && errResp.Response != nil {
+		code := errResp.Response.StatusCode
+		return code == http.StatusUnauthorized || code == http.StatusTooManyRequests
+	}
+	return false
 }
 
 // getStarsCount takes a GitHub repository URL and returns the current number of stars.
@@ -174,5 +214,6 @@ func newGitHubClient(token string) *github.Client {
 	ctx := context.Background()
 	ts := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token})
 	tc := oauth2.NewClient(ctx, ts)
+	tc.Timeout = httpTimeout
 	return github.NewClient(tc)
 }

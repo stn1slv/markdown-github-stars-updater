@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-var markdownLinkRe = regexp.MustCompile(`\[([^\]]+)\]\((https://github\.com/[^/)]+/[^/)]+)\)`)
+var markdownLinkRe = regexp.MustCompile(`\[([^\[\]\r\n]+)\]\((https://github\.com/[^/\s)]+/[^/\s)]+)\)`)
 
 // MarkdownUpdater implements LinkUpdater for Markdown files.
 type MarkdownUpdater struct{}
