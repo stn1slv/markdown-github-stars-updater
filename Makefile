@@ -28,7 +28,7 @@ build:
 
 # Run the application (example usage)
 run:
-	go run main.go
+	go run . $(ARGS)
 
 # Upgrade all dependencies to latest versions
 upgrade-deps:

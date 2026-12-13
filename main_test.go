@@ -4,9 +4,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-github/v68/github"
@@ -185,6 +187,21 @@ func TestMarkdownFindRepos(t *testing.T) {
 			content:  "Just some text without links.",
 			expected: []string{},
 		},
+		{
+			name:     "Stray bracket on an earlier line",
+			content:  "Note [draft\n\nSee more\n- [A](https://github.com/a/b)",
+			expected: []string{"https://github.com/a/b"},
+		},
+		{
+			name:     "Link text wrapped over two lines is skipped",
+			content:  "[Some\nProject](https://github.com/a/b)",
+			expected: []string{},
+		},
+		{
+			name:     "Link with title is skipped",
+			content:  `[A](https://github.com/a/b "title")`,
+			expected: []string{},
+		},
 	}
 
 	updater := &MarkdownUpdater{}
@@ -203,6 +220,222 @@ func TestMarkdownFindRepos(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMarkdownUpdateContent(t *testing.T) {
+	tests := []struct {
+		name     string
+		content  string
+		expected string
+	}{
+		{
+			name:     "Paragraphs before a link are not merged",
+			content:  "Note [draft\n\nSee  more\n- [A](https://github.com/a/b)",
+			expected: "Note [draft\n\nSee  more\n- [A (⭐5)](https://github.com/a/b)",
+		},
+		{
+			name:     "Stray bracket on the same line",
+			content:  "Note [draft  here - [A](https://github.com/a/b)",
+			expected: "Note [draft  here - [A (⭐5)](https://github.com/a/b)",
+		},
+	}
+
+	updater := &MarkdownUpdater{}
+	stars := map[string]int{"https://github.com/a/b": 5}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := updater.UpdateContent(tt.content, stars)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tt.expected {
+				t.Errorf("expected %q, got %q", tt.expected, got)
+			}
+		})
+	}
+}
+
+func TestFetchStars(t *testing.T) {
+	jsonReply := func(w http.ResponseWriter, status int, body string) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = fmt.Fprint(w, body)
+	}
+	ok := func(w http.ResponseWriter, _ *http.Request) {
+		jsonReply(w, http.StatusOK, `{"stargazers_count": 7}`)
+	}
+	notFound := func(w http.ResponseWriter, _ *http.Request) {
+		jsonReply(w, http.StatusNotFound, `{"message": "Not Found"}`)
+	}
+	forbidden := func(w http.ResponseWriter, _ *http.Request) {
+		jsonReply(w, http.StatusForbidden, `{"message": "Resource protected by organization SAML enforcement"}`)
+	}
+	unauthorized := func(w http.ResponseWriter, _ *http.Request) {
+		jsonReply(w, http.StatusUnauthorized, `{"message": "Bad credentials"}`)
+	}
+	tooManyRequests := func(w http.ResponseWriter, _ *http.Request) {
+		jsonReply(w, http.StatusTooManyRequests, `{"message": "Too Many Requests"}`)
+	}
+	primaryRateLimit := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-RateLimit-Limit", "5000")
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", "1")
+		jsonReply(w, http.StatusForbidden, `{"message": "API rate limit exceeded"}`)
+	}
+	secondaryRateLimit := func(w http.ResponseWriter, _ *http.Request) {
+		jsonReply(w, http.StatusForbidden,
+			`{"message": "secondary rate limit", "documentation_url": "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}`)
+	}
+
+	const (
+		repoA = "https://github.com/o/a"
+		repoB = "https://github.com/o/b"
+	)
+
+	tests := []struct {
+		name         string
+		handlerA     http.HandlerFunc
+		handlerB     http.HandlerFunc
+		repos        []string
+		wantErr      bool
+		wantStars    map[string]int
+		wantRequests int
+	}{
+		{
+			name:         "All succeed",
+			handlerA:     ok,
+			handlerB:     ok,
+			repos:        []string{repoA, repoB},
+			wantStars:    map[string]int{repoA: 7, repoB: 7},
+			wantRequests: 2,
+		},
+		{
+			name:         "Duplicate URL is fetched once",
+			handlerA:     ok,
+			handlerB:     ok,
+			repos:        []string{repoA, repoA},
+			wantStars:    map[string]int{repoA: 7},
+			wantRequests: 1,
+		},
+		{
+			name:         "No repositories",
+			repos:        []string{},
+			wantStars:    map[string]int{},
+			wantRequests: 0,
+		},
+		{
+			name:         "One 404 is a warning",
+			handlerA:     notFound,
+			handlerB:     ok,
+			repos:        []string{repoA, repoB},
+			wantStars:    map[string]int{repoB: 7},
+			wantRequests: 2,
+		},
+		{
+			name:         "One non-rate-limit 403 is a warning",
+			handlerA:     forbidden,
+			handlerB:     ok,
+			repos:        []string{repoA, repoB},
+			wantStars:    map[string]int{repoB: 7},
+			wantRequests: 2,
+		},
+		{
+			name:         "All fail",
+			handlerA:     notFound,
+			handlerB:     notFound,
+			repos:        []string{repoA, repoB},
+			wantErr:      true,
+			wantRequests: 2,
+		},
+		{
+			name:         "401 stops at once",
+			handlerA:     unauthorized,
+			handlerB:     ok,
+			repos:        []string{repoA, repoB},
+			wantErr:      true,
+			wantRequests: 1,
+		},
+		{
+			name:         "401 after a success returns no partial result",
+			handlerA:     ok,
+			handlerB:     unauthorized,
+			repos:        []string{repoA, repoB},
+			wantErr:      true,
+			wantRequests: 2,
+		},
+		{
+			name:         "429 stops at once",
+			handlerA:     tooManyRequests,
+			handlerB:     ok,
+			repos:        []string{repoA, repoB},
+			wantErr:      true,
+			wantRequests: 1,
+		},
+		{
+			name:         "Primary rate limit stops at once",
+			handlerA:     primaryRateLimit,
+			handlerB:     ok,
+			repos:        []string{repoA, repoB},
+			wantErr:      true,
+			wantRequests: 1,
+		},
+		{
+			name:         "Secondary rate limit stops at once",
+			handlerA:     secondaryRateLimit,
+			handlerB:     ok,
+			repos:        []string{repoA, repoB},
+			wantErr:      true,
+			wantRequests: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests atomic.Int32
+			count := func(h http.HandlerFunc) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					h(w, r)
+				}
+			}
+			mux := http.NewServeMux()
+			if tt.handlerA != nil {
+				mux.HandleFunc("/repos/o/a", count(tt.handlerA))
+			}
+			if tt.handlerB != nil {
+				mux.HandleFunc("/repos/o/b", count(tt.handlerB))
+			}
+			server := httptest.NewServer(mux)
+			defer server.Close()
+
+			client := github.NewClient(server.Client())
+			baseURL, _ := url.Parse(server.URL + "/")
+			client.BaseURL = baseURL
+
+			stars, err := fetchStars(context.Background(), client, tt.repos)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got stars %v", stars)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if !maps.Equal(stars, tt.wantStars) {
+					t.Errorf("expected stars %v, got %v", tt.wantStars, stars)
+				}
+			}
+			if got := int(requests.Load()); got != tt.wantRequests {
+				t.Errorf("expected %d requests, got %d", tt.wantRequests, got)
+			}
+		})
+	}
+}
+
+func TestNewGitHubClientTimeout(t *testing.T) {
+	if got := newGitHubClient("tok").Client().Timeout; got != httpTimeout {
+		t.Errorf("expected timeout %v, got %v", httpTimeout, got)
 	}
 }
 

@@ -47,6 +47,26 @@ func TestAsciiDocFindRepos(t *testing.T) {
 			content:  "Just some text without links.",
 			expected: []string{},
 		},
+		{
+			name:     "Bare repo URL before a link",
+			content:  "See https://github.com/a/b for details and https://github.com/c/d[CD]",
+			expected: []string{"https://github.com/c/d"},
+		},
+		{
+			name:     "Bare owner URL before a link",
+			content:  "Visit https://github.com/myorg and https://github.com/c/d[CD]",
+			expected: []string{"https://github.com/c/d"},
+		},
+		{
+			name:     "Bare URL on the previous line",
+			content:  "Plain https://github.com/a/b\nNext line link:https://github.com/c/d[CD]",
+			expected: []string{"https://github.com/c/d"},
+		},
+		{
+			name:     "Unclosed bracket after URL",
+			content:  "https://github.com/a/b[unclosed\n\nnext paragraph] text",
+			expected: []string{},
+		},
 	}
 
 	updater := &ASCIIDocUpdater{}
@@ -99,6 +119,12 @@ func TestAsciiDocUpdateContent(t *testing.T) {
 			content:  "link:https://github.com/owner/repo/tree/main[Source]",
 			stars:    map[string]int{"https://github.com/owner/repo/tree/main": 42},
 			expected: "link:https://github.com/owner/repo/tree/main[Source (⭐42)]",
+		},
+		{
+			name:     "Bare URL before a link stays unchanged",
+			content:  "See https://github.com/a/b for details and https://github.com/c/d[CD]",
+			stars:    map[string]int{"https://github.com/a/b": 1, "https://github.com/c/d": 7},
+			expected: "See https://github.com/a/b for details and https://github.com/c/d[CD (⭐7)]",
 		},
 	}
 
