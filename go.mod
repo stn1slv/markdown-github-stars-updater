@@ -6,7 +6,7 @@ toolchain go1.26.10
 
 require (
 	github.com/google/go-github/v68 v68.0.0
-	golang.org/x/oauth2 v0.37.0
+	golang.org/x/oauth2 v0.38.0
 )
 
 require (
