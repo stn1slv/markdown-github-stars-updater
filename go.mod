@@ -1,8 +1,8 @@
 module github.com/stn1slv/github-markdown-stars-updater
 
-go 1.26.0
+go 1.27.0
 
-toolchain go1.26.10
+toolchain go1.27.5
 
 require (
 	github.com/google/go-github/v68 v68.0.0
