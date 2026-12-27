@@ -93,6 +93,8 @@ jobs:
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           generate_release_notes: true
+          # Keep the text of a release that was written in the GitHub form.
+          append_body: true
           files: |
             markdown-github-stars-updater-linux-amd64
             markdown-github-stars-updater-linux-arm64
