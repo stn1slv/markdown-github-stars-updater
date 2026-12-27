@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -459,6 +461,59 @@ func TestStaleWarnings(t *testing.T) {
 				t.Errorf("expected %q, got %q", tt.want, got)
 			}
 		})
+	}
+}
+
+func TestFetchStarsWarnings(t *testing.T) {
+	const prefix = "https://github.com/o/"
+	replies := map[string]string{
+		"active":   `{"full_name": "o/active", "stargazers_count": 1}`,
+		"archived": `{"full_name": "o/archived", "stargazers_count": 2, "archived": true}`,
+		"moved":    `{"full_name": "new/moved", "stargazers_count": 3}`,
+		"both":     `{"full_name": "new/both", "stargazers_count": 4, "archived": true}`,
+	}
+	mux := http.NewServeMux()
+	for name, reply := range replies {
+		mux.HandleFunc("/repos/o/"+name, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprint(w, reply)
+		})
+	}
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	client := github.NewClient(server.Client())
+	client.BaseURL, _ = url.Parse(server.URL + "/")
+
+	stderrFile, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stderrFile.Close() }()
+	stderr := os.Stderr
+	os.Stderr = stderrFile
+	defer func() { os.Stderr = stderr }()
+
+	// "archived" is listed twice, but its warning must appear once.
+	stars, err := fetchStars(context.Background(), client,
+		[]string{prefix + "active", prefix + "archived", prefix + "moved", prefix + "both", prefix + "archived"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	wantStars := map[string]int{prefix + "active": 1, prefix + "archived": 2, prefix + "moved": 3, prefix + "both": 4}
+	if !maps.Equal(stars, wantStars) {
+		t.Errorf("expected stars %v, got %v", wantStars, stars)
+	}
+
+	got, err := os.ReadFile(stderrFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `Warning: https://github.com/o/archived is archived
+Warning: https://github.com/o/moved has moved to https://github.com/new/moved
+Warning: https://github.com/o/both is archived
+Warning: https://github.com/o/both has moved to https://github.com/new/both
+`
+	if string(got) != want {
+		t.Errorf("expected stderr:\n%s\ngot:\n%s", want, got)
 	}
 }
 
