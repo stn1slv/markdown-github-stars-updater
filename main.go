@@ -123,6 +123,7 @@ func main() {
 }
 
 // fetchStars returns the star count for each repository URL.
+// It prints a warning for each repository that is archived or has moved.
 // A failure for a single repository is a warning. It returns an error on authentication
 // or rate-limit failures, and when no star count could be fetched at all.
 func fetchStars(ctx context.Context, client *github.Client, repos []string) (map[string]int, error) {
@@ -131,7 +132,7 @@ func fetchStars(ctx context.Context, client *github.Client, repos []string) (map
 		if _, exists := stars[repoURL]; exists {
 			continue
 		}
-		count, err := getStarsCount(ctx, client, repoURL)
+		repo, err := getRepository(ctx, client, repoURL)
 		if err != nil {
 			if isFatalFetchError(err) {
 				return nil, fmt.Errorf("fetching stars for %s: %w", repoURL, err)
@@ -139,7 +140,10 @@ func fetchStars(ctx context.Context, client *github.Client, repos []string) (map
 			fmt.Fprintf(os.Stderr, "Warning: Could not fetch stars for %s: %v\n", repoURL, err)
 			continue
 		}
-		stars[repoURL] = count
+		stars[repoURL] = repo.GetStargazersCount()
+		for _, warning := range staleWarnings(repoURL, repo) {
+			fmt.Fprintln(os.Stderr, "Warning:", warning)
+		}
 	}
 	if len(repos) > 0 && len(stars) == 0 {
 		return nil, errors.New("could not fetch stars for any repository")
@@ -164,23 +168,36 @@ func isFatalFetchError(err error) bool {
 	return false
 }
 
-// getStarsCount takes a GitHub repository URL and returns the current number of stars.
-func getStarsCount(ctx context.Context, client *github.Client, repoURL string) (int, error) {
+// staleWarnings describes why a link needs attention: the repository is archived,
+// or it was renamed or transferred and the link still has the old address.
+func staleWarnings(repoURL string, repo *github.Repository) []string {
+	var warnings []string
+	if repo.GetArchived() {
+		warnings = append(warnings, repoURL+" is archived")
+	}
+	owner, name, err := parseRepoName(strings.TrimPrefix(repoURL, githubURLPrefix))
+	fullName := repo.GetFullName()
+	// GitHub ignores the letter case and a ".git" suffix in repository addresses.
+	if err == nil && fullName != "" && !strings.EqualFold(owner+"/"+strings.TrimSuffix(name, ".git"), fullName) {
+		warnings = append(warnings, fmt.Sprintf("%s has moved to %s%s", repoURL, githubURLPrefix, fullName))
+	}
+	return warnings
+}
+
+// getRepository takes a GitHub repository URL and returns the repository data.
+// The client follows the redirect of a renamed or transferred repository.
+func getRepository(ctx context.Context, client *github.Client, repoURL string) (*github.Repository, error) {
 	if !strings.HasPrefix(repoURL, githubURLPrefix) {
-		return 0, fmt.Errorf("invalid GitHub URL: %s", repoURL)
+		return nil, fmt.Errorf("invalid GitHub URL: %s", repoURL)
 	}
 
 	owner, repo, err := parseRepoName(repoURL[len(githubURLPrefix):])
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 
 	repository, _, err := client.Repositories.Get(ctx, owner, repo)
-	if err != nil {
-		return 0, err
-	}
-
-	return repository.GetStargazersCount(), nil
+	return repository, err
 }
 
 // parseRepoName takes a path like "owner/repo" (possibly with trailing segments, query strings, or fragments)

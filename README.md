@@ -39,6 +39,9 @@ Replace `path/to/your/markdown/file.md` with the path to your file (supported ex
 Available flags:
 * `-out` &ndash; write output to the specified file instead of overwriting the input.
 * `-dry-run` &ndash; print the updated content to stdout without modifying any files.
+* `-version` &ndash; print the version and exit.
+
+The tool prints a warning to stderr for each repository that is archived or has moved to another address. It does not change these links, apart from the star count.
 
 Run the tool separately for each file you want to update. The current implementation relies on regular expressions to find `github.com` links.
 

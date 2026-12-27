@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -433,6 +434,57 @@ func TestFetchStars(t *testing.T) {
 	}
 }
 
+func TestStaleWarnings(t *testing.T) {
+	const link = "https://github.com/Old/Name"
+	tests := []struct {
+		name     string
+		link     string
+		fullName string
+		archived bool
+		want     []string
+	}{
+		{"Active", link, "Old/Name", false, nil},
+		{"Other letter case", link, "old/name", false, nil},
+		{"Git suffix", link + ".git", "Old/Name", false, nil},
+		{"Fragment", link + "#readme", "Old/Name", false, nil},
+		{"No full name", link, "", false, nil},
+		{"Archived", link, "Old/Name", true, []string{link + " is archived"}},
+		{"Moved", link, "New/Name", false, []string{link + " has moved to https://github.com/New/Name"}},
+		{"Archived and moved", link, "New/Name", true, []string{link + " is archived", link + " has moved to https://github.com/New/Name"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &github.Repository{FullName: &tt.fullName, Archived: &tt.archived}
+			if got := staleWarnings(tt.link, repo); !slices.Equal(got, tt.want) {
+				t.Errorf("expected %q, got %q", tt.want, got)
+			}
+		})
+	}
+}
+
+// GitHub answers a request for a renamed repository with a redirect to /repositories/<id>.
+func TestGetRepositoryFollowsRedirect(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/old/name", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/repositories/1", http.StatusMovedPermanently)
+	})
+	mux.HandleFunc("/repositories/1", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"full_name": "new/name", "stargazers_count": 7}`)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	client := github.NewClient(server.Client())
+	client.BaseURL, _ = url.Parse(server.URL + "/")
+
+	repo, err := getRepository(context.Background(), client, "https://github.com/old/name")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if repo.GetFullName() != "new/name" || repo.GetStargazersCount() != 7 {
+		t.Errorf("expected new/name with 7 stars, got %s with %d", repo.GetFullName(), repo.GetStargazersCount())
+	}
+}
+
 func TestNewGitHubClientTimeout(t *testing.T) {
 	if got := newGitHubClient("tok").Client().Timeout; got != httpTimeout {
 		t.Errorf("expected timeout %v, got %v", httpTimeout, got)
@@ -451,11 +503,11 @@ func runUpdateFlow(t *testing.T, content string, client *github.Client, updater 
 	stars := make(map[string]int)
 	ctx := context.Background()
 	for _, repoURL := range repos {
-		count, fetchErr := getStarsCount(ctx, client, repoURL)
+		repo, fetchErr := getRepository(ctx, client, repoURL)
 		if fetchErr != nil {
-			t.Fatalf("getStarsCount failed for %s: %v", repoURL, fetchErr)
+			t.Fatalf("getRepository failed for %s: %v", repoURL, fetchErr)
 		}
-		stars[repoURL] = count
+		stars[repoURL] = repo.GetStargazersCount()
 	}
 
 	updated, err := updater.UpdateContent(content, stars)
