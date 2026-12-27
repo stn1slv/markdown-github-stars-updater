@@ -31,6 +31,7 @@ As a user, I want to preview changes without modifying the file (Dry Run) or sav
 - **FR-006 (Safety Flags)**: [Source: `specs/001-initial-release`]
     - `-dry-run`: Print updated content to stdout without modifying files.
     - `-out <path>`: Write output to a specific file instead of updating in-place.
+- **FR-007 (Stale Link Warnings)**: The system MUST print a warning to stderr for each repository that is archived or has moved to another address. It MUST NOT remove or rewrite these links, and the exit code stays 0.
 
 ### Key Entities
 - **LinkUpdater (Interface)**: Defines the contract for finding repos and updating content for different file formats.

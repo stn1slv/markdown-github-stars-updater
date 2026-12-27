@@ -4,6 +4,7 @@
 *.out
 main
 markdown-github-stars-updater
+/updater
 
 # Build artifacts
 dist/
