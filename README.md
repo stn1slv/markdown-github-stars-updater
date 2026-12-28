@@ -1,4 +1,6 @@
-# Markdown GitHub Stars Updater
+<p align="center">
+  <img src="assets/banner.png" alt="markdown-github-stars-updater: current star counts for GitHub links" width="800">
+</p>
 
 A command-line tool that finds links to GitHub repositories in a Markdown or AsciiDoc file and adds the current star count to each link title.
 
